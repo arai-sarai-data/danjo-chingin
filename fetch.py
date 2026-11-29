@@ -21,8 +21,8 @@ def load():
         h = {"Referer": PAGE, "Accept": "text/html,application/xhtml+xml,application/zip,*/*;q=0.8", "Accept-Language": "ja,en;q=0.8",
              "User-Agent": "Mozilla/5.0 (compatible; arai-sarai-data opendata; +https://github.com/arai-sarai-data)"}  # 「bot」を含むUAは403になる
         oc._polite(PAGE)
-        oc._session.get(PAGE, headers=h, timeout=60)
-        blobs.append(oc.get(ZIP_URL, headers=h, cache="positivedb_all.zip"))
+        oc._session.get(PAGE, headers=h, timeout=180)
+        blobs.append(oc.get(ZIP_URL, headers=h, cache="positivedb_all.zip", timeout=600))
     except Exception as e:
         oc.log("direct download failed:", e)
         local = sorted(glob.glob(os.path.join(os.path.dirname(__file__), "import", "*.zip")))
