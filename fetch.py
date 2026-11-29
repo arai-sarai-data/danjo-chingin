@@ -19,7 +19,7 @@ def load():
     try:
         # このサイトは、先にダウンロードページを開いて受け取るクッキー（セッション）が無いと 403 になる
         h = {"Referer": PAGE, "Accept": "text/html,application/xhtml+xml,application/zip,*/*;q=0.8", "Accept-Language": "ja,en;q=0.8",
-             "User-Agent": "Mozilla/5.0 (compatible; %s)" % oc.UA}
+             "User-Agent": "Mozilla/5.0 (compatible; arai-sarai-data opendata; +https://github.com/arai-sarai-data)"}  # 「bot」を含むUAは403になる
         oc._polite(PAGE)
         oc._session.get(PAGE, headers=h, timeout=60)
         blobs.append(oc.get(ZIP_URL, headers=h, cache="positivedb_all.zip"))
