@@ -47,13 +47,22 @@ def win_download():
 def load():
     import glob, os
     frames, blobs = [], []
+    import time
+    cached = oc.RAW / "cache" / "positivedb_all.zip"
+    if cached.exists() and time.time() - cached.stat().st_mtime < 7 * 86400 and cached.read_bytes()[:2] == b"PK":
+        oc.log("7日以内に取得したZIPを使います")
+        blobs.append(cached.read_bytes())
     try:
+        if blobs:
+            raise StopIteration
         # このサイトは、先にダウンロードページを開いて受け取るクッキー（セッション）が無いと 403 になる
         h = {"Referer": PAGE, "Accept": "text/html,application/xhtml+xml,application/zip,*/*;q=0.8", "Accept-Language": "ja,en;q=0.8",
              "User-Agent": "Mozilla/5.0 (compatible; arai-sarai-data opendata; +https://github.com/arai-sarai-data)"}  # 「bot」を含むUAは403になる
         oc._polite(PAGE)
         oc._session.get(PAGE, headers=h, timeout=60)
         blobs.append(oc.get(ZIP_URL, headers=h, cache="positivedb_all.zip", timeout=120, retries=1))
+    except StopIteration:
+        pass
     except Exception as e:
         oc.log("direct download failed:", e)
         b = win_download()
@@ -83,27 +92,32 @@ def run():
     c_reg = oc.col(df, "賃金", "差異", "正規", required=False)
     c_ind = oc.col(df, "業種", required=False)
     c_addr = oc.col(df, "所在地", required=False) or oc.col(df, "都道府県", required=False)
-    c_size = oc.col(df, "労働者数", required=False) or oc.col(df, "従業員数", required=False)
+    c_size = oc.col(df, "企業規模", required=False)
     c_no = oc.col(df, "法人番号", required=False)
-    rows = []
+    rows, seen = [], set()
     for _, r in df.iterrows():
         v = oc.num(r[c_all])
         if v is None or not (5 <= v <= 300):
             continue
+        no = str(r[c_no]).strip() if c_no else ""
+        if no and no in seen:      # 同じ会社が複数行ある場合は最初の行だけ
+            continue
+        seen.add(no)
         rows.append({"co": str(r[c_name]).strip(), "gap": v, "reg": oc.num(r[c_reg]) if c_reg else None,
                      "ind": str(r[c_ind]).strip() if c_ind else "", "pref": oc.pref_of_address(str(r[c_addr])) if c_addr else "",
-                     "size": oc.num(r[c_size]) if c_size else None,
-                     "co_url": (TOP + "detail?id=" + str(r[c_no]).strip()) if c_no else ""})
+                     "size": str(r[c_size]).strip() if c_size else ""})
     oc.check(len(rows) > 3000, "賃金の差異を公表した企業が少なすぎます(%d)" % len(rows))
     med = median(r["gap"] for r in rows)
     oc.check(40 <= med <= 95, "中央値が想定外です(%.1f)。単位が%%でない可能性" % med)
 
-    cols = [{"key": "co", "label": "企業名", "type": "link"}, {"key": "gap", "label": "女性の賃金（男性=100）", "type": "num", "fmt": "1", "bar": True},
+    cols = [{"key": "co", "label": "企業名"}, {"key": "gap", "label": "女性の賃金（男性=100）", "type": "num", "fmt": "1", "bar": True},
             {"key": "reg", "label": "うち正規雇用", "type": "num", "fmt": "1"}, {"key": "ind", "label": "業種"},
-            {"key": "pref", "label": "所在地"}, {"key": "size", "label": "労働者数", "type": "num"}]
-    big = [r for r in rows if (r["size"] or 0) >= 1000] or rows
-    low = sorted(big, key=lambda r: r["gap"])
-    high = sorted(big, key=lambda r: -r["gap"])
+            {"key": "pref", "label": "所在地"}, {"key": "size", "label": "企業規模"}]
+    # 1,001人以上の企業で比べる。公表値が20未満・200超は記入の誤りの可能性が高いのでランキングからは除く（検索には残す）
+    big = [r for r in rows if r["size"] in ("1001～5000人", "5001人以上") and 20 <= r["gap"] <= 200]
+    oc.check(len(big) > 1000, "1,001人以上の企業が少なすぎます(%d)。企業規模の書き方が変わった可能性" % len(big))
+    low = sorted(big, key=lambda r: r["gap"])[:300]
+    high = sorted(big, key=lambda r: -r["gap"])[:300]
     agg = defaultdict(list)
     for r in rows:
         if r["ind"]:
@@ -111,11 +125,12 @@ def run():
     ind = sorted([{"ind": k, "med": round(median(v), 1), "n": len(v)} for k, v in agg.items() if len(v) >= 20], key=lambda r: r["med"])
     meth = ("女性活躍推進法により、労働者301人以上の企業は「男女の賃金の差異」（男性の平均賃金を100としたときの女性の平均賃金）を公表しています。"
             "その公表値をそのまま並べました。差異は同じ仕事の賃金差ではなく、管理職や正社員の男女比・勤続年数の違いを反映します。"
-            "上位・下位は労働者1,000人以上の企業で比べています。")
-    R = [{"id": "low", "tab": "差が大きい", "title": "女性の賃金が男性より低い企業（1,000人以上）",
+            "上位・下位は企業規模1,001人以上の企業で比べ、公表値が20未満または200超の企業（記入の誤りの可能性があるもの）は除いています。"
+            "同じ企業の行が複数ある場合は1つだけ数えています。")
+    R = [{"id": "low", "tab": "差が大きい", "title": "女性の賃金が男性より低い企業（1,001人以上・下位300社）",
           "desc": "男性を100としたときの女性の賃金（全労働者）が低い順。", "rows": low, "columns": cols, "method": meth,
           "trend": oc.trend(low, "ind", 50, "社", "社"), "share_label": "co", "share_value": "gap"},
-         {"id": "high", "tab": "差が小さい", "title": "男女の賃金差が小さい企業（1,000人以上）",
+         {"id": "high", "tab": "差が小さい", "title": "男女の賃金差が小さい企業（1,001人以上・上位300社）",
           "desc": "女性の賃金が男性に近い（または上回る）順。", "rows": high, "columns": cols, "method": meth,
           "trend": oc.trend(high, "ind", 50, "社", "社"), "share_label": "co", "share_value": "gap"},
          {"id": "ind", "tab": "業種別", "title": "業種別の男女賃金差（中央値）",
@@ -127,7 +142,7 @@ def run():
                       {"label": "女性の賃金（男性=100）の中央値", "value": med, "fmt": "1"},
                       {"label": "男性の7割未満の企業", "value": sum(1 for r in rows if r["gap"] < 70), "unit": "社"}],
             "sources": [{"name": "女性の活躍推進企業データベース（オープンデータ）", "org": "厚生労働省", "url": PAGE, "license": "公共データ利用規約"}]}
-    search = [{"n": r["co"], "s": r["ind"], "a": r["pref"], "u": r["co_url"],
+    search = [{"n": r["co"], "s": r["pref"] + "・" + r["ind"], "a": r["size"],
                "k": [["女性の賃金（男性=100）", "%.1f" % r["gap"]]] + ([["正規雇用", "%.1f" % r["reg"]]] if r["reg"] else [])} for r in rows]
     oc.write(meta, R, search=search)
 
