@@ -13,6 +13,37 @@ TOP = "https://positive-ryouritsu.mhlw.go.jp/positivedb/"
 ZIP_URL = PAGE + "download_b.html?w=99"   # 全体版（CSV・UTF-8 BOM付き・ZIP）
 
 
+def win_download():
+    """Python からだと応答が止まるため、Windows の curl.exe / PowerShell で取り直す（ブラウザと同じ手順：ページ→ZIP）。"""
+    import os, subprocess, tempfile
+    out = oc.RAW / "cache" / "positivedb_all.zip"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) arai-sarai-data opendata (+https://github.com/arai-sarai-data)"
+    jar = os.path.join(tempfile.gettempdir(), "positivedb_cookie.txt")
+    tries = [
+        ["curl.exe", "-sS", "-L", "--max-time", "300", "-A", ua, "-c", jar, "-b", jar, "-o", os.devnull, PAGE],
+        ["curl.exe", "-sS", "-L", "--max-time", "900", "-A", ua, "-c", jar, "-b", jar, "-e", PAGE, "-o", str(out), ZIP_URL],
+    ]
+    try:
+        for cmd in tries:
+            subprocess.run(cmd, check=True, timeout=1000)
+    except Exception as e:
+        oc.log("curl.exe failed:", e)
+        ps = ("$ProgressPreference='SilentlyContinue';"
+              "Invoke-WebRequest -UseBasicParsing -Uri '%s' -SessionVariable s -UserAgent '%s' -TimeoutSec 300 | Out-Null;"
+              "Invoke-WebRequest -UseBasicParsing -Uri '%s' -WebSession $s -UserAgent '%s' -Headers @{Referer='%s'} -TimeoutSec 900 -OutFile '%s'"
+              % (PAGE, ua, ZIP_URL, ua, PAGE, out))
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True, timeout=1300)
+        except Exception as e2:
+            oc.log("PowerShell failed:", e2)
+            return None
+    if out.exists() and out.stat().st_size > 1_000_000 and out.read_bytes()[:2] == b"PK":
+        oc.log("Windows の機能でダウンロードしました", out.stat().st_size)
+        return out.read_bytes()
+    return None
+
+
 def load():
     import glob, os
     frames, blobs = [], []
@@ -21,10 +52,14 @@ def load():
         h = {"Referer": PAGE, "Accept": "text/html,application/xhtml+xml,application/zip,*/*;q=0.8", "Accept-Language": "ja,en;q=0.8",
              "User-Agent": "Mozilla/5.0 (compatible; arai-sarai-data opendata; +https://github.com/arai-sarai-data)"}  # 「bot」を含むUAは403になる
         oc._polite(PAGE)
-        oc._session.get(PAGE, headers=h, timeout=180)
-        blobs.append(oc.get(ZIP_URL, headers=h, cache="positivedb_all.zip", timeout=600))
+        oc._session.get(PAGE, headers=h, timeout=60)
+        blobs.append(oc.get(ZIP_URL, headers=h, cache="positivedb_all.zip", timeout=120, retries=1))
     except Exception as e:
         oc.log("direct download failed:", e)
+        b = win_download()
+        if b:
+            blobs.append(b)
+    if not blobs:
         local = sorted(glob.glob(os.path.join(os.path.dirname(__file__), "import", "*.zip")))
         oc.check(local, "ダウンロードできませんでした。ブラウザで %s から全体版ZIPを保存し import/ に置いてください" % PAGE)
         blobs.append(open(local[-1], "rb").read())
